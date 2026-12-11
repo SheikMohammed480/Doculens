@@ -19,7 +19,7 @@ class DocumentParser:
     def compute_file_hash(self, file_path: str) -> str:
         hasher = hashlib.sha256()
         with open(file_path, "rb") as f:
-            while chunk := f.read(8192):
+            for chunk in iter(lambda: f.read(8192), b""):
                 hasher.update(chunk)
         return hasher.hexdigest()
 
@@ -39,8 +39,9 @@ class DocumentParser:
                 text = page.extract_text() or ""
                 pages_content.append({"page": idx + 1, "text": text.strip()})
         except Exception as e:
-            # Fallback reading
-            pages_content.append({"page": 1, "text": f"Error reading PDF: {str(e)}"})
+            # Unreadable PDF: index nothing (callers reject documents with zero chunks)
+            print(f"[parser] Could not read {filename}: {e}")
+            pages_content = []
 
         return self._create_hierarchical_chunks(filename, file_hash, pages_content)
 

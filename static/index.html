@@ -7,20 +7,16 @@
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
+        // Palettes are CSS-variable driven so the whole UI can switch theme without touching markup.
+        const _scale = (v) => Object.fromEntries([50,100,200,300,400,500,600,700,800,900,950].map(n => [n, `rgb(var(--${v}-${n}) / <alpha-value>)`]));
         tailwind.config = {
             darkMode: 'class',
             theme: {
                 extend: {
                     colors: {
-                        brand: {
-                            50: '#f0f9ff',
-                            100: '#e0f2fe',
-                            400: '#38bdf8',
-                            500: '#0ea5e9',
-                            600: '#0284c7',
-                            900: '#0c4a6e',
-                            950: '#082f49',
-                        }
+                        slate: _scale('s'),
+                        sky: _scale('a'),
+                        brand: { 50: '#f0f9ff', 100: '#e0f2fe', 400: '#38bdf8', 500: '#0ea5e9', 600: '#0284c7', 900: '#0c4a6e', 950: '#082f49' }
                     },
                     fontFamily: {
                         sans: ['Plus Jakarta Sans', 'Inter', 'sans-serif'],
@@ -30,25 +26,92 @@
             }
         }
     </script>
+    <script>
+        // ---------------- Theme engine ----------------
+        (function () {
+            const SHADES = [50,100,200,300,400,500,600,700,800,900,950];
+            const hsl = (h, s, l) => {
+                s /= 100; l /= 100;
+                const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+                const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+                return [f(0), f(8), f(4)].map(x => Math.round(255 * x)).join(' ');
+            };
+            const L_SLATE  = {50:97,100:94,200:88,300:77,400:63,500:47,600:33,700:23,800:15,900:9.5,950:5.5};
+            const L_ACCENT = {50:96,100:92,200:84,300:74,400:62,500:52,600:43,700:35,800:28,900:22,950:14};
+            const DEFAULT_SLATE = ['248 250 252','241 245 249','226 232 240','203 213 225','148 163 184','100 116 139','71 85 105','51 65 85','30 41 59','15 23 42','7 11 20'];
+            const DEFAULT_SKY   = ['240 249 255','224 242 254','186 230 253','125 211 252','56 189 248','14 165 233','2 132 199','3 105 161','7 89 133','12 74 110','8 47 73'];
+            const LIGHT_SLATE   = ['15 23 42','30 41 59','51 65 85','71 85 105','100 116 139','120 134 156','148 163 184','203 213 225','226 232 240','241 245 249','248 250 252'];
+            const LIGHT_SKY     = ['12 74 110','7 89 133','3 105 161','3 105 161','2 132 199','14 165 233','2 132 199','56 189 248','186 230 253','224 242 254','240 249 255'];
+            const gen = (hue, sat, table, satFor) => SHADES.map(n => hsl(hue, satFor(n, sat), table[n]));
+            const slSat = (n, s) => n >= 600 ? s : (n >= 300 ? s * 0.6 : s * 0.4);
+            const THEMES = {
+                midnight: { label: '🌌 Midnight', slate: DEFAULT_SLATE, accent: DEFAULT_SKY },
+                light:    { label: '☀️ Daylight', slate: LIGHT_SLATE,  accent: LIGHT_SKY },
+                ocean:    { label: '🌊 Ocean',    slate: gen(200, 30, L_SLATE, slSat), accent: gen(174, 78, L_ACCENT, (n, s) => s) },
+                forest:   { label: '🌲 Forest',   slate: gen(150, 22, L_SLATE, slSat), accent: gen(142, 68, L_ACCENT, (n, s) => s) },
+                sunset:   { label: '🌅 Sunset',   slate: gen(18, 24, L_SLATE, slSat),  accent: gen(25, 90, L_ACCENT, (n, s) => s) },
+                violet:   { label: '🔮 Violet',   slate: gen(262, 28, L_SLATE, slSat), accent: gen(268, 85, L_ACCENT, (n, s) => s) },
+                rose:     { label: '🌸 Rosé',     slate: gen(338, 22, L_SLATE, slSat), accent: gen(340, 80, L_ACCENT, (n, s) => s) }
+            };
+            window.DOCULENS_THEMES = THEMES;
+            window.applyTheme = function (name) {
+                if (!THEMES[name]) name = 'midnight';
+                const t = THEMES[name], root = document.documentElement;
+                SHADES.forEach((n, i) => {
+                    root.style.setProperty('--s-' + n, t.slate[i]);
+                    root.style.setProperty('--a-' + n, t.accent[i]);
+                });
+                root.setAttribute('data-theme', name);
+                localStorage.setItem('doculens_theme', name);
+                document.querySelectorAll('.theme-select').forEach(el => { el.value = name; });
+            };
+            window.applyTheme(localStorage.getItem('doculens_theme') || 'midnight');
+            document.addEventListener('DOMContentLoaded', () => {
+                document.querySelectorAll('.theme-select').forEach(el => {
+                    el.innerHTML = Object.entries(THEMES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
+                    el.value = document.documentElement.getAttribute('data-theme');
+                    el.addEventListener('change', () => window.applyTheme(el.value));
+                });
+            });
+        })();
+    </script>
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     <style>
-        body {
-            background-color: #070b14;
-            color: #f1f5f9;
-            font-family: 'Plus Jakarta Sans', sans-serif;
-        }
-        .glass-panel {
-            background: rgba(15, 23, 42, 0.75);
-            backdrop-filter: blur(16px);
-            border: 1px solid rgba(30, 41, 59, 0.8);
-        }
+        body { background-color: rgb(var(--s-950)); color: rgb(var(--s-100)); font-family: 'Plus Jakarta Sans', sans-serif; transition: background-color .25s, color .25s; }
+        .glass-panel { background: rgb(var(--s-900) / 0.75); backdrop-filter: blur(16px); border: 1px solid rgb(var(--s-800) / 0.8); }
         ::-webkit-scrollbar { width: 6px; height: 6px; }
-        ::-webkit-scrollbar-track { background: #070b14; }
-        ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
-        ::-webkit-scrollbar-thumb:hover { background: #334155; }
+        ::-webkit-scrollbar-track { background: rgb(var(--s-950)); }
+        ::-webkit-scrollbar-thumb { background: rgb(var(--s-800)); border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgb(var(--s-700)); }
+        .theme-select { background: rgb(var(--s-900)); color: rgb(var(--s-200)); border: 1px solid rgb(var(--s-700) / .8); border-radius: .6rem; padding: .35rem .5rem; font-size: .72rem; font-weight: 600; cursor: pointer; outline: none; }
+        .theme-select:focus { border-color: rgb(var(--a-500)); }
+        mark.ev-hit { background: rgb(var(--a-500) / .35); color: inherit; border-radius: 3px; padding: 0 2px; }
+        .answer-body strong { color: rgb(var(--s-50)); }
+        .caret::after { content: '▍'; margin-left: 2px; animation: blink 1s steps(2) infinite; color: rgb(var(--a-400)); }
+        @keyframes blink { 50% { opacity: 0; } }
+        .msg-in { animation: msgIn .25s ease-out; }
+        @keyframes msgIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+        /* ---- Daylight (light) theme adjustments for hard-coded semantic colours ---- */
+        html[data-theme="light"] .text-white, html[data-theme="light"] .hover\:text-white:hover { color: rgb(var(--s-50)); }
+        html[data-theme="light"] [class*="bg-indigo-"].text-white, html[data-theme="light"] [class*="bg-emerald-6"].text-white,
+        html[data-theme="light"] [class*="bg-rose-6"].text-white, html[data-theme="light"] [class*="bg-sky-"].text-white,
+        html[data-theme="light"] a.text-white { color: #fff; }
+        html[data-theme="light"] .text-slate-950 { color: #fff; }
+        html[data-theme="light"] .text-emerald-300, html[data-theme="light"] .text-emerald-400 { color: #047857; }
+        html[data-theme="light"] .text-amber-300, html[data-theme="light"] .text-amber-400 { color: #b45309; }
+        html[data-theme="light"] .text-rose-200, html[data-theme="light"] .text-rose-300, html[data-theme="light"] .text-rose-400 { color: #be123c; }
+        html[data-theme="light"] .text-indigo-300, html[data-theme="light"] .text-indigo-400 { color: #4338ca; }
+        html[data-theme="light"] .text-emerald-200 { color: #065f46; }
+        html[data-theme="light"] [class*="bg-emerald-950"] { background-color: #d1fae5; }
+        html[data-theme="light"] [class*="bg-rose-950"]    { background-color: #ffe4e6; }
+        html[data-theme="light"] [class*="bg-amber-950"]   { background-color: #fef3c7; }
+        html[data-theme="light"] [class*="bg-indigo-950"]  { background-color: #e0e7ff; }
+        html[data-theme="light"] [class*="bg-black/"]      { background-color: rgb(15 23 42 / .45); }
+        html[data-theme="light"] .glass-panel { box-shadow: 0 1px 3px rgb(15 23 42 / .08); }
     </style>
 </head>
 <body class="h-screen flex overflow-hidden">
@@ -62,7 +125,8 @@
     <!-- ============================================================== -->
     <!-- VIEW 1: AUTHENTICATION GATE SCREEN (DEFAULT VISIBLE INITIALLY) -->
     <!-- ============================================================== -->
-    <div id="authGateView" class="fixed inset-0 z-50 flex items-center justify-center p-6 bg-gradient-to-br from-[#060a12] via-[#090e1c] to-[#04070d] overflow-y-auto">
+    <div id="authGateView" class="fixed inset-0 z-50 flex items-center justify-center p-6 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 overflow-y-auto">
+        <div class="fixed top-4 right-4 z-[60]"><select class="theme-select" title="Switch theme"></select></div>
         <!-- Ambient Glow -->
         <div class="absolute -top-32 -left-32 w-96 h-96 bg-sky-500/10 rounded-full blur-3xl pointer-events-none"></div>
         <div class="absolute -bottom-32 -right-32 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none"></div>
@@ -210,28 +274,35 @@
             <!-- Ingestion Dropzone -->
             <div class="p-4 border-b border-slate-800/60">
                 <label class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
-                    <span>Upload Document</span>
-                    <span class="text-sky-400 font-mono text-[10px]">PDF ONLY</span>
+                    <span>Upload Documents</span>
+                    <span class="text-sky-400 font-mono text-[10px]">PDF • MULTI</span>
                 </label>
-                <label for="fileUploadInput" class="group relative border-2 border-dashed border-slate-700/80 hover:border-sky-500/60 bg-slate-900/40 hover:bg-slate-900/80 rounded-xl p-4 text-center cursor-pointer transition-all duration-200 block">
-                    <input type="file" id="fileUploadInput" accept=".pdf" class="hidden">
-                    <div class="w-9 h-9 rounded-full bg-slate-800/80 group-hover:bg-sky-500/20 group-hover:text-sky-400 text-slate-400 mx-auto flex items-center justify-center transition text-lg">
-                        📁
-                    </div>
-                    <div class="mt-2 text-xs font-semibold text-slate-200">Upload PDF File</div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Contracts, Invoices, SOWs, Specifications</div>
-                    <div id="uploadLoader" class="hidden mt-2 text-[11px] text-sky-400 font-medium animate-pulse">
-                        ⏳ Parsing & Indexing PDF...
-                    </div>
+                <label for="fileUploadInput" id="dropZone" class="group relative border-2 border-dashed border-slate-700/80 hover:border-sky-500/60 bg-slate-900/40 hover:bg-slate-900/80 rounded-xl p-3 text-center cursor-pointer transition-all block">
+                    <input type="file" id="fileUploadInput" accept=".pdf,application/pdf" multiple class="hidden">
+                    <div class="text-lg">📁</div>
+                    <div class="mt-1 text-xs font-semibold text-slate-200">Drop PDFs here or click to browse</div>
+                    <div class="text-[10px] text-slate-400 mt-0.5">Contracts, Invoices, SOWs • up to 20 MB each</div>
+                    <div id="uploadLoader" class="hidden"></div>
                 </label>
+                <div id="uploadQueue" class="mt-2 space-y-1.5"></div>
+            </div>
+
+            <!-- Chat History -->
+            <div class="px-4 pt-3 pb-2 border-b border-slate-800/60">
+                <div class="flex items-center justify-between mb-1.5">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Chat History</span>
+                    <button id="newChatSideBtn" class="text-[10px] font-bold text-sky-400 hover:text-sky-300">＋ New</button>
+                </div>
+                <div id="chatHistoryList" class="space-y-1 max-h-36 overflow-y-auto"></div>
             </div>
 
             <!-- Document Repository List -->
-            <div class="flex-1 overflow-y-auto p-4 space-y-2.5">
+            <div class="flex-1 overflow-y-auto p-4 space-y-2.5 min-h-[120px]">
                 <div class="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1 px-1">
                     <span>Authorized Corpus</span>
                     <span id="docBadgeCount" class="bg-slate-800 text-sky-400 px-2 py-0.5 rounded-full text-[10px] font-mono">0 Loaded</span>
                 </div>
+                <input id="docFilterInput" type="search" placeholder="🔎 Filter documents…" class="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-[11px] text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500">
                 <div id="documentListContainer" class="space-y-2"></div>
             </div>
 
@@ -263,10 +334,10 @@
         </aside>
 
         <!-- ================= MAIN STAGE ================= -->
-        <main class="flex-1 flex flex-col overflow-hidden bg-gradient-to-b from-[#0a0f1d] to-[#070b14]">
+        <main class="flex-1 flex flex-col overflow-hidden bg-gradient-to-b from-slate-900 to-slate-950">
             
             <!-- Top Navbar -->
-            <header class="h-16 flex-shrink-0 border-b border-slate-800/80 px-8 flex items-center justify-between glass-panel z-10">
+            <header class="h-16 flex-shrink-0 border-b border-slate-800/80 px-4 flex items-center justify-between glass-panel z-10 gap-3">
                 <div class="flex items-center space-x-2">
                     <button id="tabBtnCopilot" class="px-4 py-2 rounded-lg text-xs font-bold transition flex items-center gap-2 bg-sky-500/10 text-sky-400 border border-sky-500/30">
                         💬 Document Copilot
@@ -277,17 +348,19 @@
                 </div>
 
                 <!-- Authenticated User Profile Display & Target Scope Selector -->
-                <div class="flex items-center space-x-3">
+                <div class="flex items-center gap-2 min-w-0 whitespace-nowrap">
                     <!-- User Profile Display -->
                     <div class="flex items-center space-x-2 bg-slate-900/90 border border-slate-700/80 rounded-xl px-3 py-1.5 shadow-inner">
-                        <span class="text-xs text-slate-400">👤 User:</span>
+                        <span class="text-xs text-slate-400 hidden 2xl:inline">👤 User:</span>
                         <span id="navUserName" class="text-xs font-bold text-sky-300 font-mono">Loading...</span>
                         <span id="currentUserRoleBadge" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-950 text-sky-400 border border-sky-800">USER</span>
                     </div>
 
+                    <select class="theme-select" id="studioThemeSelect" title="Switch theme"></select>
+
                     <!-- Document Scope Filter -->
                     <div class="flex items-center space-x-2 bg-slate-900/80 border border-slate-700/80 rounded-lg px-3 py-1.5">
-                        <span class="text-xs text-slate-400">🎯 Filter Scope:</span>
+                        <span class="text-xs text-slate-400" title="Filter scope">🎯<span class="hidden 2xl:inline"> Filter Scope:</span></span>
                         <select id="docScopeSelect" class="bg-transparent text-xs font-medium text-white focus:outline-none cursor-pointer">
                             <option value="All Documents">All Authorized Documents</option>
                         </select>
@@ -310,15 +383,29 @@
                 </div>
             </header>
 
-            <!-- View 1: Document Copilot / QA Studio -->
-            <div id="viewCopilot" class="flex-1 flex flex-col overflow-hidden p-8 max-w-6xl w-full mx-auto space-y-6">
-                
-                <!-- Suggested Prompts -->
-                <div>
-                    <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
-                        ✨ Suggested Inquiries (Click any chip to run immediately):
-                    </p>
-                    <div class="flex flex-wrap gap-2" id="suggestedChipsContainer">
+            <!-- View 1: Document Copilot / Chat -->
+            <div id="viewCopilot" class="flex-1 flex flex-col overflow-hidden px-8 pt-5 pb-6 max-w-5xl w-full mx-auto gap-4">
+
+                <!-- Chat toolbar -->
+                <div class="flex items-center justify-between gap-3">
+                    <div id="chatTitle" class="text-sm font-bold text-white truncate">New chat</div>
+                    <div class="flex items-center gap-2 flex-shrink-0">
+                        <button id="newChatBtn" class="px-3 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-[11px] font-semibold text-slate-200 transition">＋ New chat</button>
+                        <button id="exportMdBtn" class="px-3 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-[11px] font-semibold text-slate-200 transition" title="Download this chat as Markdown">⬇ Markdown</button>
+                        <button id="exportPdfBtn" class="px-3 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-[11px] font-semibold text-slate-200 transition" title="Print / save this chat as PDF">🖨 PDF</button>
+                    </div>
+                </div>
+
+                <!-- Conversation -->
+                <div class="flex-1 overflow-y-auto space-y-5 pr-1" id="chatStreamContainer">
+                    <div id="chatWelcome" class="glass-panel rounded-2xl p-6 space-y-4">
+                        <div>
+                            <h3 class="text-base font-extrabold text-white">Ask anything about your authorized documents</h3>
+                            <p class="text-xs text-slate-400 mt-1">Answers are grounded in your documents with page-level citations. Follow-up questions remember the conversation.</p>
+                        </div>
+                        <div>
+                            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">✨ Suggested inquiries</p>
+                            <div class="flex flex-wrap gap-2" id="suggestedChipsContainer">
                         <button class="chip-btn px-3 py-1.5 rounded-lg bg-rose-950/30 hover:bg-rose-950/50 border border-rose-900/50 text-xs text-rose-300 hover:text-rose-200 transition flex items-center gap-1.5" data-query="Does Invoice INV-2024-099 comply with the late fee and milestone budget terms in the MSA and SOW?">
                             <span>🚨</span> Audit Discrepancies in INV-099
                         </button>
@@ -335,71 +422,24 @@
                             <span>✅</span> Verify Invoice INV-081
                         </button>
                     </div>
+                        </div>
+                    </div>
+                    <div id="chatThread" class="space-y-5"></div>
                 </div>
 
-                <!-- Big Search Input Bar -->
+                <!-- Input bar -->
                 <div class="relative">
                     <div class="glass-panel rounded-2xl p-2.5 shadow-2xl flex items-center border border-slate-700/80 focus-within:border-sky-500/80 focus-within:ring-2 focus-within:ring-sky-500/20 transition-all">
                         <div class="pl-3 pr-2 text-slate-400 text-base">🔍</div>
-                        <input type="text" id="mainQueryInput" 
-                               placeholder="Ask anything about any authorized document (e.g. invoice items, totals, contract clauses, terms)..." 
-                               value="Does Invoice INV-2024-099 comply with the late fee and milestone budget terms in the MSA and SOW?"
+                        <input type="text" id="mainQueryInput" autocomplete="off"
+                               placeholder="Ask about invoices, totals, contract clauses, terms… (Enter to send)"
                                class="flex-1 bg-transparent text-sm text-white placeholder-slate-500 focus:outline-none px-2 py-2">
-                        <button id="askCopilotBtn" class="bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-slate-950 font-extrabold text-xs px-6 py-3 rounded-xl shadow-lg transition flex items-center gap-2">
+                        <button id="askCopilotBtn" class="bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-slate-950 font-extrabold text-xs px-6 py-3 rounded-xl shadow-lg transition flex items-center gap-2 disabled:opacity-60">
                             <span id="askBtnText">Ask Copilot</span>
                             <span>→</span>
                         </button>
                     </div>
                 </div>
-
-                <!-- Response Stage -->
-                <div class="flex-1 overflow-y-auto space-y-5 pb-6" id="chatStreamContainer">
-                    
-                    <!-- Active Answer Card -->
-                    <div id="answerCard" class="glass-panel rounded-2xl p-6 shadow-xl border border-slate-800 space-y-5">
-                        
-                        <!-- Header with Status Badge -->
-                        <div class="flex items-center justify-between pb-4 border-b border-slate-800/80">
-                            <div class="flex items-center space-x-2.5">
-                                <div class="w-8 h-8 rounded-lg bg-sky-500/20 text-sky-400 flex items-center justify-center font-bold text-base">
-                                    ✨
-                                </div>
-                                <div>
-                                    <h3 class="text-sm font-bold text-white">Synthesized Grounded Intelligence</h3>
-                                    <p class="text-[11px] text-slate-400 font-mono" id="modelInferenceTag">Engine: Qwen 2.5 (CUDA GPU) • Zero Hallucination Mode</p>
-                                </div>
-                            </div>
-                            <div id="statusBadge" class="hidden text-xs font-extrabold px-3.5 py-1 rounded-full uppercase tracking-wider"></div>
-                        </div>
-
-                        <!-- Synthesized Answer Body -->
-                        <div id="answerContent" class="text-slate-200 text-sm leading-relaxed whitespace-pre-line font-medium">
-                            Select any suggested prompt above or type your question to start analyzing documents.
-                        </div>
-
-                        <!-- Verified Citation Pills -->
-                        <div id="citationPillsSection" class="hidden pt-4 border-t border-slate-800/80">
-                            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
-                                📌 Verified Citations (Click pill to preview source text):
-                            </p>
-                            <div id="citationsPillContainer" class="flex flex-wrap gap-2"></div>
-                        </div>
-
-                        <!-- Deep Evidence Drawer -->
-                        <div id="evidenceSection" class="hidden pt-4 border-t border-slate-800/80">
-                            <details class="group">
-                                <summary class="flex justify-between items-center text-xs font-bold uppercase tracking-wider text-slate-400 cursor-pointer hover:text-white select-none">
-                                    <span class="flex items-center gap-2">📑 Ranked Evidence Passages (<span id="evidenceCount">0</span> Chunks)</span>
-                                    <span class="group-open:rotate-180 transition-transform">▼</span>
-                                </summary>
-                                <div id="evidencePassagesList" class="mt-3 space-y-2.5"></div>
-                            </details>
-                        </div>
-
-                    </div>
-
-                </div>
-
             </div>
 
             <!-- View 2: Live RAG Triad Benchmark Dashboard -->
@@ -462,6 +502,31 @@
             <div class="flex-1 overflow-y-auto mt-4">
                 <label class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 block">Source Text on Target Page:</label>
                 <div id="drawerDocText" class="p-4 bg-slate-900 rounded-xl border border-slate-800 text-xs text-slate-300 font-mono leading-relaxed whitespace-pre-wrap"></div>
+            </div>
+            <button id="drawerOpenViewerBtn" class="mt-4 w-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold py-2.5 rounded-xl transition">📄 Open full document viewer</button>
+        </div>
+
+        <!-- ============================================================== -->
+        <!-- MODAL: DOCUMENT VIEWER (PDF + extracted text with evidence highlight) -->
+        <!-- ============================================================== -->
+        <div id="viewerModal" class="hidden fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+            <div class="glass-panel bg-slate-950 w-full max-w-6xl h-[90vh] rounded-2xl border border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+                <div class="flex items-center justify-between px-5 py-3 border-b border-slate-800">
+                    <div class="min-w-0">
+                        <h3 id="viewerTitle" class="text-sm font-bold text-white truncate">Document</h3>
+                        <p id="viewerSub" class="text-[11px] text-sky-400 font-mono">Page 1</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <button id="viewerTabPdf" class="px-3 py-1.5 rounded-lg text-[11px] font-bold">📄 PDF</button>
+                        <button id="viewerTabText" class="px-3 py-1.5 rounded-lg text-[11px] font-bold">📝 Extracted text</button>
+                        <button id="viewerClose" class="ml-2 text-slate-400 hover:text-white text-lg p-1 rounded-lg hover:bg-slate-800">✕</button>
+                    </div>
+                </div>
+                <div class="flex-1 relative overflow-hidden">
+                    <iframe id="viewerFrame" class="absolute inset-0 w-full h-full bg-white" title="PDF viewer"></iframe>
+                    <div id="viewerText" class="hidden absolute inset-0 overflow-y-auto p-5 space-y-4"></div>
+                    <div id="viewerMsg" class="hidden absolute inset-0 flex items-center justify-center text-sm text-slate-400 bg-slate-950/90"></div>
+                </div>
             </div>
         </div>
 
@@ -528,5 +593,6 @@
 
     <!-- External Clean JavaScript Controller -->
     <script src="/static/app.js"></script>
+    <script src="/static/chat.js"></script>
 </body>
 </html>

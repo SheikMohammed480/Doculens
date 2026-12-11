@@ -205,7 +205,7 @@ DocuLens is fully pre-configured for deployment on [Render](https://render.com) 
    - **Instance Type**: `Free`
 4. Under **Environment Variables**, click **Add Environment Variable**:
    - `GROQ_API_KEY`: `<your_groq_api_key>`
-   - `GROQ_MODEL`: `qwen/qwen3.8-27b`
+   - `GROQ_MODEL`: `llama-3.3-70b-versatile`
    - `PYTHON_VERSION`: `3.10.12`
 5. Click **Create Web Service**. Your app is live with high-speed Groq LPU inference!
 

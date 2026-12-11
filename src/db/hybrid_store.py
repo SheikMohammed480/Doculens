@@ -7,8 +7,17 @@ Supports pre-filtering by target_document.
 """
 
 import math
+import re
 import numpy as np
 from typing import List, Dict, Any, Optional
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*")
+
+
+def _tokenize(text: str) -> List[str]:
+    """Lowercase alphanumeric tokenizer that keeps IDs such as 'inv-2024-099' intact."""
+    return _TOKEN_RE.findall(text.lower())
+
 
 class HybridStore:
     def __init__(self, use_postgres: bool = False, db_url: Optional[str] = None):
@@ -36,6 +45,17 @@ class HybridStore:
             c_copy = dict(c)
             c_copy["embedding"] = emb
             self.child_chunks.append(c_copy)
+
+    def remove_document(self, filename: str) -> bool:
+        """Removes a document and all of its parent/child chunks from the index."""
+        if filename not in self.documents:
+            return False
+        del self.documents[filename]
+        self.child_chunks = [c for c in self.child_chunks if c["document_filename"] != filename]
+        self.parent_chunks = {
+            pid: p for pid, p in self.parent_chunks.items() if p["document_filename"] != filename
+        }
+        return True
 
     def hybrid_search(
         self, 
@@ -73,32 +93,34 @@ class HybridStore:
         if not candidate_chunks:
             return []
 
-        # 1. Dense Vector Scoring (Cosine Similarity)
+        # 1. Dense Vector Scoring (vectorised cosine similarity)
         q_vec = np.array(query_embedding, dtype=np.float32)
-        dense_scores = []
-        for orig_idx, chunk in candidate_chunks:
-            c_vec = np.array(chunk["embedding"], dtype=np.float32)
-            denom = (np.linalg.norm(q_vec) * np.linalg.norm(c_vec))
-            sim = float(np.dot(q_vec, c_vec) / denom) if denom > 0 else 0.0
-            dense_scores.append((orig_idx, sim))
-        dense_scores.sort(key=lambda x: x[1], reverse=True)
+        matrix = np.array([chunk["embedding"] for _, chunk in candidate_chunks], dtype=np.float32)
+        denom = np.linalg.norm(matrix, axis=1) * np.linalg.norm(q_vec)
+        sims = np.divide(matrix @ q_vec, denom, out=np.zeros(len(candidate_chunks), dtype=np.float32), where=denom > 0)
+        dense_order = np.argsort(-sims)
+        dense_rank_map = {candidate_chunks[i][0]: rank + 1 for rank, i in enumerate(dense_order)}
 
-        dense_rank_map = {}
-        for rank, (chunk_idx, _) in enumerate(dense_scores):
-            dense_rank_map[chunk_idx] = rank + 1
-
-        # 2. Lexical / Keyword Scoring (Token frequency & clause matching)
-        query_terms = set(query.lower().split())
-        lexical_scores = []
-        for orig_idx, chunk in candidate_chunks:
-            text_lower = chunk["content"].lower()
-            match_count = sum(1 for term in query_terms if term in text_lower)
-            lexical_scores.append((orig_idx, match_count))
-        lexical_scores.sort(key=lambda x: x[1], reverse=True)
-
-        lexical_rank_map = {}
-        for rank, (chunk_idx, _) in enumerate(lexical_scores):
-            lexical_rank_map[chunk_idx] = rank + 1
+        # 2. Lexical Scoring: true BM25 (Okapi) over the candidate set
+        query_terms = _tokenize(query)
+        docs_tokens = [_tokenize(chunk["content"]) for _, chunk in candidate_chunks]
+        n_docs = len(docs_tokens)
+        avg_len = (sum(len(d) for d in docs_tokens) / n_docs) or 1.0
+        doc_freq = {t: sum(1 for d in docs_tokens if t in d) for t in set(query_terms)}
+        k1, b = 1.5, 0.75
+        bm25_scores = []
+        for tokens in docs_tokens:
+            score = 0.0
+            length = len(tokens)
+            for t in set(query_terms):
+                tf = tokens.count(t)
+                if tf == 0:
+                    continue
+                idf = math.log(1 + (n_docs - doc_freq[t] + 0.5) / (doc_freq[t] + 0.5))
+                score += idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * length / avg_len))
+            bm25_scores.append(score)
+        lexical_order = sorted(range(n_docs), key=lambda i: bm25_scores[i], reverse=True)
+        lexical_rank_map = {candidate_chunks[i][0]: rank + 1 for rank, i in enumerate(lexical_order)}
 
         # 3. Reciprocal Rank Fusion (RRF)
         fused_candidates = []

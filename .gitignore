@@ -22,3 +22,14 @@ htmlcov/
 # Operating System
 .DS_Store
 Thumbs.db
+
+# Local databases, secrets and user uploads
+*.db
+*.sqlite3
+data/.jwt_secret
+data/sample_documents/*
+!data/sample_documents/INV_2024_081_Compliant.pdf
+!data/sample_documents/INV_2024_099_Disputed.pdf
+!data/sample_documents/MSA_Acme_Cyberdyne_2024.pdf
+!data/sample_documents/SOW_Cloud_Infrastructure.pdf
+!data/sample_documents/wordpress-pdf-invoice-plugin-sample.pdf

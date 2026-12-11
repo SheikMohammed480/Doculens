@@ -151,7 +151,6 @@ Doculens/
 ├── app.py                      # FastAPI Application with RBAC & Static File Routing
 ├── streamlit_app.py            # Streamlit Studio Dashboard
 ├── Dockerfile                  # Self-contained container (Ollama + Qwen + FastAPI)
-├── start.sh                    # Container bootstrapper script
 ├── requirements.txt            # Production Python dependencies
 ├── DOCULENS_ARCHITECTURE_GUIDE.md # Detailed Architecture & Interview Q&A
 ├── DEPLOYMENT_GUIDE.md         # Deployment & Free Hosting Blueprint

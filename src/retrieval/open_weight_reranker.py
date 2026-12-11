@@ -3,11 +3,13 @@ Open-Weight Cross-Encoder Reranker.
 Uses fastembed.TextReranker (BAAI/bge-reranker-base) or joint-attention cross-scorer.
 """
 
+import os
 from typing import List, Dict, Any
 
 class OpenWeightReranker:
-    def __init__(self, model_name: str = "BAAI/bge-reranker-base", score_threshold: float = 0.25):
-        self.model_name = model_name
+    def __init__(self, model_name: str = "", score_threshold: float = 0.25):
+        # RERANKER_MODEL lets small hosts (e.g. Render free tier) pick a lighter cross-encoder
+        self.model_name = model_name or os.environ.get("RERANKER_MODEL", "BAAI/bge-reranker-base")
         self.score_threshold = score_threshold
         self._reranker = None
 

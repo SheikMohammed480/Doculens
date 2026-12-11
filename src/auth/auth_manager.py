@@ -15,12 +15,37 @@ import jwt
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
 
-JWT_SECRET = "doculens-enterprise-production-rag-auth-secret-key-32bytes"
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRATION_HOURS = 24
+MIN_PASSWORD_LENGTH = 6
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data")
 DB_PATH = os.path.join(DATA_DIR, "enterprise_auth.db")
+JWT_SECRET_FILE = os.path.join(DATA_DIR, ".jwt_secret")
+
+
+def _load_jwt_secret() -> str:
+    """
+    Resolve the JWT signing key without ever hardcoding it in source:
+    1. JWT_SECRET environment variable (recommended for production).
+    2. A random key generated once and persisted to data/.jwt_secret (git-ignored).
+    """
+    env_secret = os.environ.get("JWT_SECRET", "").strip()
+    if env_secret:
+        return env_secret
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if os.path.exists(JWT_SECRET_FILE):
+        with open(JWT_SECRET_FILE, "r", encoding="utf-8") as f:
+            existing = f.read().strip()
+        if existing:
+            return existing
+    generated = secrets.token_hex(32)
+    with open(JWT_SECRET_FILE, "w", encoding="utf-8") as f:
+        f.write(generated)
+    return generated
+
+
+JWT_SECRET = _load_jwt_secret()
 
 class AuthManager:
     def __init__(self, db_path: str = DB_PATH):
@@ -76,9 +101,17 @@ class AuthManager:
 
     def _seed_default_users_and_permissions(self):
         default_users = [
-            ("usr-admin", "admin", "System Administrator", "admin@doculens.corp", "admin123", "admin", "IT & Governance"),
-            ("usr-auditor", "auditor", "Legal & Financial Auditor", "auditor@doculens.corp", "auditor123", "auditor", "Finance")
+            ("usr-admin", "admin", "System Administrator", "admin@doculens.corp",
+             os.environ.get("ADMIN_PASSWORD", "admin123"), "admin", "IT & Governance"),
+            ("usr-auditor", "auditor", "Legal & Financial Auditor", "auditor@doculens.corp",
+             os.environ.get("AUDITOR_PASSWORD", "auditor123"), "auditor", "Finance")
         ]
+        # Passwords are only force-synced when an explicit env override is supplied,
+        # so a password changed through the app is never silently reverted on restart.
+        sync_passwords = {
+            "admin": "ADMIN_PASSWORD" in os.environ,
+            "auditor": "AUDITOR_PASSWORD" in os.environ,
+        }
 
         with self._get_connection() as conn:
             cursor = conn.cursor()
@@ -93,14 +126,17 @@ class AuthManager:
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """, (uid, uname, fname, email, pwd_hash, salt, role, dept))
                 else:
-                    # Guarantee default passwords always stay in sync across cloud deployments
-                    salt = existing_user["salt"]
-                    pwd_hash = self._hash_password(pwd, salt)
-                    cursor.execute("""
-                        UPDATE users
-                        SET password_hash = ?, salt = ?, role = ?, department = ?
-                        WHERE username = ?
-                    """, (pwd_hash, salt, role, dept, uname))
+                    cursor.execute(
+                        "UPDATE users SET role = ?, department = ? WHERE username = ?",
+                        (role, dept, uname)
+                    )
+                    if sync_passwords.get(uname):
+                        salt = existing_user["salt"]
+                        pwd_hash = self._hash_password(pwd, salt)
+                        cursor.execute(
+                            "UPDATE users SET password_hash = ?, salt = ? WHERE username = ?",
+                            (pwd_hash, salt, uname)
+                        )
 
             # Seed permissions for sample documents
             doc_rules = [
@@ -135,8 +171,8 @@ class AuthManager:
         # Input validations
         if not username or len(username) < 3:
             raise ValueError("Username must be at least 3 characters long.")
-        if not password or len(password) < 4:
-            raise ValueError("Password must be at least 4 characters long.")
+        if not password or len(password) < MIN_PASSWORD_LENGTH:
+            raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters long.")
         if not email or "@" not in email:
             raise ValueError("Please provide a valid corporate email address.")
 
@@ -215,7 +251,8 @@ class AuthManager:
             "username": user_info["username"],
             "role": user_info["role"],
             "full_name": user_info["full_name"],
-            "exp": datetime.utcnow() + timedelta(hours=JWT_EXPIRATION_HOURS)
+            "exp": datetime.utcnow() + timedelta(hours=JWT_EXPIRATION_HOURS),
+            "iat": datetime.utcnow()
         }
         return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
@@ -291,3 +328,36 @@ class AuthManager:
             cursor = conn.cursor()
             cursor.execute("SELECT id, username, full_name, email, role, department, created_at FROM users")
             return [dict(r) for r in cursor.fetchall()]
+
+    # ---------- Additional account & document management ----------
+
+    def change_password(self, user_id: str, current_password: str, new_password: str) -> None:
+        if not new_password or len(new_password) < MIN_PASSWORD_LENGTH:
+            raise ValueError(f"New password must be at least {MIN_PASSWORD_LENGTH} characters long.")
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT salt, password_hash FROM users WHERE id = ?", (user_id,))
+            row = cursor.fetchone()
+            if not row:
+                raise ValueError("User not found.")
+            if not secrets.compare_digest(self._hash_password(current_password, row["salt"]), row["password_hash"]):
+                raise ValueError("Current password is incorrect.")
+            new_salt = secrets.token_hex(16)
+            cursor.execute(
+                "UPDATE users SET password_hash = ?, salt = ? WHERE id = ?",
+                (self._hash_password(new_password, new_salt), new_salt, user_id)
+            )
+            conn.commit()
+
+    def get_document_owner(self, document_filename: str) -> Optional[str]:
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT owner_user_id FROM document_permissions WHERE document_filename = ?",
+                (document_filename,)
+            ).fetchone()
+            return row["owner_user_id"] if row else None
+
+    def remove_document_permission(self, document_filename: str) -> None:
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM document_permissions WHERE document_filename = ?", (document_filename,))
+            conn.commit()

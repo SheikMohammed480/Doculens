@@ -101,6 +101,9 @@ function enterStudio(user) {
     if (studioView) studioView.classList.remove('hidden');
 
     updateProfileUI(user);
+    loadChats();
+    renderChat();
+    renderHistory();
     fetchDocuments();
     fetchSystemStatus();
 
@@ -109,8 +112,10 @@ function enterStudio(user) {
 
 // Exit Studio back to Auth Gate Screen
 function exitStudio() {
+    if (typeof chatState !== 'undefined' && chatState.abort) chatState.abort.abort();
     currentAuthToken = '';
     currentUserInfo = null;
+    if (typeof chatState !== 'undefined') { chatState.chats = []; chatState.activeId = null; renderChat(); renderHistory(); }
     localStorage.removeItem('doculens_jwt');
 
     const gateView = document.getElementById('authGateView');
@@ -224,6 +229,7 @@ async function fetchDocuments() {
                     const typeColor = doc.type === 'disputed' ? 'text-rose-400 bg-rose-950/60 border-rose-800/60' : 'text-sky-400 bg-sky-950/60 border-sky-800/60';
                     
                     const item = document.createElement('div');
+                    item.dataset.name = doc.filename.toLowerCase();
                     item.className = 'group p-2.5 rounded-xl bg-slate-900/60 hover:bg-slate-800/80 border border-slate-800/80 transition-all cursor-pointer flex items-center justify-between';
                     item.innerHTML = `
                         <div class="flex items-center space-x-2.5 overflow-hidden">
@@ -235,8 +241,26 @@ async function fetchDocuments() {
                                 <p class="text-[10px] text-slate-400 font-mono">${doc.total_pages} pg • ${doc.chunks} chunks</p>
                             </div>
                         </div>
-                        <span class="text-[10px] font-mono text-slate-400 group-hover:text-sky-400">→</span>
+                        <span class="flex items-center space-x-2">
+                            <button type="button" class="doc-view-btn text-[11px] text-slate-500 hover:text-sky-400" title="Open viewer">👁</button>
+                            <button type="button" class="doc-delete-btn text-[11px] text-slate-500 hover:text-rose-400" title="Delete document">🗑️</button>
+                            <span class="text-[10px] font-mono text-slate-400 group-hover:text-sky-400">→</span>
+                        </span>
                     `;
+                    item.querySelector('.doc-view-btn').addEventListener('click', (ev) => { ev.stopPropagation(); openViewer(doc.filename, 1); });
+                    item.querySelector('.doc-delete-btn').addEventListener('click', async (ev) => {
+                        ev.stopPropagation();
+                        if (!confirm(`Delete "${doc.filename}" permanently? This cannot be undone.`)) return;
+                        const delRes = await authFetch(`/api/documents/${encodeURIComponent(doc.filename)}`, { method: 'DELETE' });
+                        if (delRes.ok) {
+                            showToast(`Deleted ${doc.filename}`, true);
+                            if (select && select.value === doc.filename) select.value = 'All Documents';
+                            fetchDocuments();
+                        } else {
+                            const err = await delRes.json().catch(() => ({}));
+                            showToast(err.detail || 'Delete failed.', false);
+                        }
+                    });
                     item.addEventListener('click', () => {
                         if (select) {
                             select.value = doc.filename;
@@ -263,6 +287,7 @@ async function fetchDocuments() {
                 select.value = currentVal;
             }
         }
+        applyDocFilter();
     } catch (err) {
         console.error("Failed to fetch documents:", err);
     }
@@ -277,6 +302,8 @@ async function openDrawer(filename, page) {
     const textEl = document.getElementById('drawerDocText');
 
     if (!drawer || !backdrop) return;
+    drawerState.filename = filename;
+    drawerState.page = page;
 
     titleEl.textContent = filename;
     pageEl.textContent = `Page ${page}`;
@@ -319,213 +346,6 @@ async function fetchSystemStatus() {
     }
 }
 
-// File Upload
-async function handleFileUpload(file) {
-    if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-        showToast('Only PDF files are supported.', false);
-        return;
-    }
-
-    const loader = document.getElementById('uploadLoader');
-    if (loader) loader.classList.remove('hidden');
-
-    const formData = new FormData();
-    formData.append('file', file);
-
-    try {
-        const res = await authFetch('/api/upload', {
-            method: 'POST',
-            body: formData
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Upload failed');
-
-        showToast(`Indexed & Bound to ${data.owner}: ${data.filename} (${data.pages} pgs)`, true);
-        await fetchDocuments();
-
-        const select = document.getElementById('docScopeSelect');
-        if (select) select.value = data.filename;
-    } catch (err) {
-        showToast(`Upload Error: ${err.message}`, false);
-    } finally {
-        if (loader) loader.classList.add('hidden');
-    }
-}
-
-// Query Execution with Pre-Retrieval Filtering
-async function executeAudit() {
-    const input = document.getElementById('mainQueryInput');
-    const btn = document.getElementById('askCopilotBtn');
-    const btnText = document.getElementById('askBtnText');
-    const answerEl = document.getElementById('answerContent');
-    const statusBadge = document.getElementById('statusBadge');
-    const citSection = document.getElementById('citationPillsSection');
-    const citContainer = document.getElementById('citationsPillContainer');
-    const evidSection = document.getElementById('evidenceSection');
-    const evidList = document.getElementById('evidencePassagesList');
-    const evidCount = document.getElementById('evidenceCount');
-    const scopeSelect = document.getElementById('docScopeSelect');
-
-    const query = input ? input.value.trim() : '';
-    if (!query) {
-        showToast('Please enter a query or select a prompt chip.', false);
-        return;
-    }
-
-    const selectedScope = scopeSelect ? scopeSelect.value : 'All Documents';
-    const targetDoc = selectedScope === 'All Documents' ? null : selectedScope;
-
-    if (btn) btn.disabled = true;
-    if (btnText) btnText.textContent = 'Synthesizing...';
-    if (answerEl) answerEl.innerHTML = '<div class="flex items-center gap-2 text-sky-400 font-mono text-xs"><span class="animate-spin">⏳</span> Running Authorized Hybrid Vector+BM25 Search, Cross-Encoder Reranking, and LLM Generation...</div>';
-
-    try {
-        const res = await authFetch('/api/query', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                query: query,
-                target_document: targetDoc,
-                top_k: 5
-            })
-        });
-
-        const data = await res.json();
-
-        if (res.status === 403) {
-            // Role-Based Access Control Violation
-            if (statusBadge) {
-                statusBadge.classList.remove('hidden');
-                statusBadge.className = 'text-xs font-extrabold px-3.5 py-1 rounded-full uppercase tracking-wider bg-rose-500/20 text-rose-400 border border-rose-500/30';
-                statusBadge.textContent = '🔒 ACCESS FORBIDDEN (RBAC)';
-            }
-            if (answerEl) {
-                answerEl.innerHTML = `
-                    <div class="p-4 bg-rose-950/40 border border-rose-800/80 rounded-xl space-y-2">
-                        <div class="font-bold text-rose-400 text-xs">⚠️ Document Clearance Required</div>
-                        <div class="text-xs text-rose-200 leading-relaxed">${escapeHtml(data.detail)}</div>
-                        <div class="text-[11px] text-slate-400 font-mono">Switch to an account with higher clearance (e.g. Administrator or Auditor) to query this document.</div>
-                    </div>
-                `;
-            }
-            if (citSection) citSection.classList.add('hidden');
-            if (evidSection) evidSection.classList.add('hidden');
-            showToast('Authorization Denied: Clearance restricted.', false);
-            return;
-        }
-
-        if (!res.ok) {
-            throw new Error(data.detail || 'Query execution failed');
-        }
-
-        // Status Badge
-        if (statusBadge) {
-            statusBadge.classList.remove('hidden');
-            if (data.has_discrepancy) {
-                statusBadge.className = 'text-xs font-extrabold px-3.5 py-1 rounded-full uppercase tracking-wider bg-rose-500/20 text-rose-400 border border-rose-500/30';
-                statusBadge.textContent = '🚨 AUDIT DISCREPANCY / NON-COMPLIANCE DETECTED';
-            } else {
-                statusBadge.className = 'text-xs font-extrabold px-3.5 py-1 rounded-full uppercase tracking-wider bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
-                statusBadge.textContent = '✅ COMPLIANT & AUTHORIZED GROUNDING';
-            }
-        }
-
-        // Check if Local Laptop Ollama bridge should synthesize the answer
-        if (localStorage.getItem("doculens_use_local_ollama") === "true" && data.evidence_passages && data.evidence_passages.length > 0) {
-            if (data.answer.includes("AI Neural Model Inference Unavailable") || data.answer.includes("⚠️")) {
-                try {
-                    const localModel = localStorage.getItem("doculens_local_model_name") || "qwen2.5:1.5b";
-                    const contextText = data.evidence_passages.map((p, i) => `--- EXCERPT ${i+1} [Doc: ${p.document}, Page: ${p.page}] ---\n${p.content}`).join("\n\n");
-                    const localPrompt = `You are an enterprise document intelligence assistant.\nAnswer the user's question accurately, directly, and professionally based strictly on the provided source excerpts.\nStructure your answer with clear bullet points. Answer ONLY what the user asks.\n\nContext:\n${contextText}\n\nQuestion: ${query}\n\nAnswer:`;
-
-                    const localResp = await fetch("http://localhost:11434/api/chat", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            model: localModel,
-                            messages: [
-                                { role: "system", content: "You are an enterprise document assistant. Answer accurately based on context. Be concise and use bullet points." },
-                                { role: "user", content: localPrompt }
-                            ],
-                            stream: false,
-                            options: { temperature: 0.1, num_predict: 450 }
-                        })
-                    });
-                    if (localResp.ok) {
-                        const localData = await localResp.json();
-                        const localAns = localData.message ? localData.message.content : "";
-                        if (localAns) {
-                            data.answer = localAns + `\n\n[Doc: ${data.evidence_passages[0].document}, Page: ${data.evidence_passages[0].page}]`;
-                        }
-                    }
-                } catch (localErr) {
-                    console.warn("Local Ollama synthesis fallback error:", localErr);
-                }
-            }
-        }
-
-        // Answer formatting
-        let formatted = escapeHtml(data.answer);
-        formatted = formatted.replace(/\[(?:Doc:\s*)?([^,\]]+),\s*Page:\s*(\d+)(?:,\s*Section:[^\]]*)?\]/g, (match, doc, page) => {
-            const d = doc.trim();
-            const p = page.trim();
-            return `<button type="button" class="inline-citation inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-950 border border-sky-800 text-sky-300 font-mono text-[11px] hover:bg-sky-900 transition mx-1" data-doc="${escapeHtml(d)}" data-page="${p}">📄 ${escapeHtml(d)}:p${p}</button>`;
-        });
-
-        if (answerEl) {
-            answerEl.innerHTML = formatted;
-        }
-
-        // Citations Section
-        if (citSection && citContainer) {
-            if (data.citations && data.citations.length > 0) {
-                citSection.classList.remove('hidden');
-                citContainer.innerHTML = data.citations.map(c => `
-                    <button type="button" class="citation-pill px-3 py-1.5 rounded-lg bg-sky-950/60 hover:bg-sky-900/80 border border-sky-800/80 text-sky-300 font-mono text-xs flex items-center gap-1.5 transition" data-doc="${escapeHtml(c.document)}" data-page="${c.page}">
-                        <span>📑</span> <span>${escapeHtml(c.document)} (pg ${c.page})</span>
-                    </button>
-                `).join('');
-            } else {
-                citSection.classList.add('hidden');
-            }
-        }
-
-        // Evidence Section
-        if (evidSection && evidList && evidCount) {
-            if (data.retrieved_passages && data.retrieved_passages.length > 0) {
-                evidSection.classList.remove('hidden');
-                evidCount.textContent = data.retrieved_passages.length;
-                evidList.innerHTML = data.retrieved_passages.map((p, idx) => {
-                    const score = (p.rerank_score !== undefined && p.rerank_score !== null) ? Number(p.rerank_score).toFixed(4) : 'N/A';
-                    const passageText = p.content || p.child_content || p.parent_content || '';
-                    return `
-                        <div class="p-3 bg-slate-900/90 rounded-xl border border-slate-800 text-xs text-slate-300 space-y-1.5">
-                            <div class="flex justify-between items-center text-[10px] text-slate-400 font-mono">
-                                <span class="text-sky-400 font-semibold">#${idx + 1} • ${escapeHtml(p.document_filename)} (Page ${p.page_number})</span>
-                                <span class="bg-slate-800 px-2 py-0.5 rounded text-amber-300">Rerank Score: ${score}</span>
-                            </div>
-                            <div class="font-mono text-slate-200 text-[11px] leading-relaxed whitespace-pre-wrap">${escapeHtml(passageText)}</div>
-                        </div>
-                    `;
-                }).join('');
-            } else {
-                evidSection.classList.add('hidden');
-            }
-        }
-
-    } catch (err) {
-        if (answerEl) {
-            answerEl.innerHTML = `<span class="text-rose-400">Error executing audit: ${escapeHtml(err.message)}</span>`;
-        }
-        showToast(`Query Failed: ${err.message}`, false);
-    } finally {
-        if (btn) btn.disabled = false;
-        if (btnText) btnText.textContent = 'Ask Copilot';
-    }
-}
-
-// Benchmark Suite with RBAC
 async function loadBenchmarkData(force = false) {
     const table = document.getElementById('benchmarkDetailsTable');
     if (table) table.innerHTML = '<div class="text-xs text-sky-400 font-mono p-4">Running automated RAG Triad test evaluation...</div>';
@@ -754,9 +574,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 showToast('Please enter a valid corporate email address.', false);
                 return;
             }
-            if (!password || password.length < 4) {
-                showAuthAlert('Password must be at least 4 characters long.', 'warning');
-                showToast('Password must be at least 4 characters long.', false);
+            if (!password || password.length < 6) {
+                showAuthAlert('Password must be at least 6 characters long.', 'warning');
+                showToast('Password must be at least 6 characters long.', false);
                 return;
             }
 
@@ -833,11 +653,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     const fileInput = document.getElementById('fileUploadInput');
     if (fileInput) {
         fileInput.addEventListener('change', (e) => {
-            if (e.target.files && e.target.files[0]) {
-                handleFileUpload(e.target.files[0]);
+            if (e.target.files && e.target.files.length) {
+                handleFiles(e.target.files);
+                e.target.value = '';
             }
         });
     }
+
+    bindNewControls();
 
     const closeBtn = document.getElementById('closeDrawerBtn');
     const backdrop = document.getElementById('drawerBackdrop');

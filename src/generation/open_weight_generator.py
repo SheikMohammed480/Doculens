@@ -17,7 +17,7 @@ class OpenWeightGenerator:
             raw_url = f"http://{raw_url}"
         self.ollama_url = raw_url
         self.groq_api_key = os.environ.get("GROQ_API_KEY", "")
-        self.groq_model = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b")
+        self.groq_model = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
         self.hf_token = os.environ.get("HF_TOKEN", "")
         self.hf_model = os.environ.get("HF_MODEL", "Qwen/Qwen2.5-7B-Instruct")
         self.active_model = self._detect_available_model() or ollama_model
@@ -48,7 +48,7 @@ class OpenWeightGenerator:
             pass
         return "Qwen 2.5 (Neural LLM Inference)"
 
-    def generate_audit_answer(self, query: str, context_passages: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def generate_audit_answer(self, query: str, context_passages: List[Dict[str, Any]], history: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
         """
         Synthesizes an intelligent, fluent answer with citations for ANY document.
         """
@@ -62,8 +62,12 @@ class OpenWeightGenerator:
                 "model_used": self.active_model
             }
 
-        # 1. Generate fluent synthesis using local Open-Weight LLM
-        answer_text = self._try_ollama_generation(query, context_passages)
+        # Generate fluent synthesis with the configured open-weight LLM
+        answer_text = self._try_ollama_generation(query, context_passages, history)
+        return self.finalize_answer(query, answer_text, context_passages)
+
+    def finalize_answer(self, query: str, answer_text: str, context_passages: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Extracts citations and the discrepancy flag from a finished answer."""
 
         # 2. Extract verified citation tags from answer
         citations = re.findall(r'\[Doc:\s*([^,\]]+),\s*Page:\s*(\d+)(?:,\s*([^\]]+))?\]', answer_text)
@@ -104,7 +108,11 @@ class OpenWeightGenerator:
             "model_used": self.active_model
         }
 
-    def _try_ollama_generation(self, query: str, passages: List[Dict[str, Any]]) -> str:
+    def _try_ollama_generation(self, query: str, passages: List[Dict[str, Any]], history: Optional[List[Dict[str, str]]] = None) -> str:
+        system_prompt, user_content = self._build_prompt(query, passages, history)
+        return self._run_providers(system_prompt, user_content, passages)
+
+    def _build_prompt(self, query: str, passages: List[Dict[str, Any]], history: Optional[List[Dict[str, str]]] = None):
         context_blocks = []
         for idx, p in enumerate(passages[:4], 1):
             doc = p.get("document_filename", "Document")
@@ -125,16 +133,28 @@ class OpenWeightGenerator:
             "5. Never hallucinate or invent facts not present in the excerpts."
         )
 
+        history_text = ""
+        if history:
+            turns = []
+            for h in history[-6:]:
+                who = "User" if h.get("role") == "user" else "Assistant"
+                turns.append(f"{who}: {str(h.get('content', ''))[:800]}")
+            history_text = "CONVERSATION SO FAR (for resolving follow-up references only; facts must still come from the excerpts):\n" + "\n".join(turns) + "\n\n"
+
         user_content = (
             f"REFERENCE EXCERPTS:\n{joined_context}\n\n"
+            f"{history_text}"
             f"USER INQUIRY: {query}\n\n"
             f"Direct Answer with Citations:"
         )
+        return system_prompt, user_content
+
+    def _run_providers(self, system_prompt: str, user_content: str, passages: List[Dict[str, Any]]) -> str:
 
         # 1. Cloud-Native Option: Groq Free Open-Weight API (when deployed to cloud or GROQ_API_KEY set)
         if self.groq_api_key:
             candidate_models = []
-            for m in [self.groq_model, "qwen/qwen3.8-27b", "openai/gpt-oss-120b", "allam-2-7b"]:
+            for m in [self.groq_model, "llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]:
                 if m and m not in candidate_models:
                     candidate_models.append(m)
 
@@ -224,7 +244,10 @@ class OpenWeightGenerator:
             except Exception:
                 pass
 
-        # 4. Strict Non-Fallback Policy: Pure AI Model Inference Only
+        return self._unavailable_message(passages)
+
+    def _unavailable_message(self, passages: List[Dict[str, Any]]) -> str:
+        # Strict Non-Fallback Policy: Pure AI Model Inference Only
         doc_filename = passages[0].get("document_filename", "Document") if passages else "Document"
         page_num = passages[0].get("page_number", 1) if passages else 1
         return (
@@ -236,6 +259,90 @@ class OpenWeightGenerator:
             "(Create one for free in 10 seconds at https://console.groq.com/keys with 14,400 free requests/day and no credit card).\n\n"
             f"[Doc: {doc_filename}, Page: {page_num}]"
         )
+
+    def stream_answer(self, query: str, passages: List[Dict[str, Any]], history: Optional[List[Dict[str, str]]] = None):
+        """
+        Yields answer text pieces as the model produces them.
+        Order: Groq (SSE) -> Ollama (NDJSON) -> Hugging Face (single chunk) -> unavailable message.
+        """
+        system_prompt, user_content = self._build_prompt(query, passages, history)
+        messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}]
+
+        if self.groq_api_key:
+            models = []
+            for m in [self.groq_model, "llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]:
+                if m and m not in models:
+                    models.append(m)
+            for gm in models:
+                produced = False
+                try:
+                    payload = {"model": gm, "messages": messages, "temperature": 0.1, "max_tokens": 450, "stream": True}
+                    req = urllib.request.Request(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.groq_api_key}",
+                                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+                    )
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        for raw in resp:
+                            line = raw.decode("utf-8", "ignore").strip()
+                            if not line.startswith("data:"):
+                                continue
+                            chunk = line[5:].strip()
+                            if chunk == "[DONE]":
+                                break
+                            delta = json.loads(chunk).get("choices", [{}])[0].get("delta", {}).get("content")
+                            if delta:
+                                produced = True
+                                yield delta
+                    if produced:
+                        return
+                except Exception:
+                    if produced:
+                        return
+                    continue
+
+        produced = False
+        try:
+            payload = {
+                "model": self.active_model if "qwen" in self.active_model or "llama" in self.active_model else "qwen2.5:1.5b",
+                "messages": messages, "stream": True,
+                "options": {"temperature": 0.1, "top_p": 0.9, "num_ctx": 4096, "num_predict": 450}
+            }
+            req = urllib.request.Request(f"{self.ollama_url}/api/chat", data=json.dumps(payload).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                for raw in resp:
+                    line = raw.decode("utf-8", "ignore").strip()
+                    if not line:
+                        continue
+                    piece = json.loads(line).get("message", {}).get("content", "")
+                    if piece:
+                        produced = True
+                        yield piece
+            if produced:
+                return
+        except Exception:
+            if produced:
+                return
+
+        # Hugging Face (non-streaming), then the "unavailable" message
+        if self.hf_token:
+            try:
+                payload = {"model": self.hf_model, "messages": messages, "temperature": 0.1, "max_tokens": 450}
+                req = urllib.request.Request(
+                    "https://router.huggingface.co/hf-inference/v1/chat/completions",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.hf_token}"}
+                )
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    ans = json.loads(resp.read().decode()).get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    if ans:
+                        yield ans
+                        return
+            except Exception:
+                pass
+        yield self._unavailable_message(passages)
 
     def _fallback_synthesis(self, query: str, passages: List[Dict[str, Any]]) -> str:
         """

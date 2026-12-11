@@ -4,7 +4,6 @@ uvicorn[standard]>=0.30.0
 pydantic>=2.7.0
 python-multipart>=0.0.9
 pyjwt>=2.8.0
-gradio>=5.0.0
 huggingface_hub>=0.23.0
 
 # Document Ingestion & Table Extraction
@@ -16,5 +15,4 @@ reportlab>=4.2.0
 fastembed>=0.3.0
 numpy>=1.24.0
 
-# Optional Database & Storage
-sqlalchemy>=2.0.30
+# Optional: pip install gradio  (only needed when ENABLE_GRADIO=1)
